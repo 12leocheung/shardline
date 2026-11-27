@@ -467,7 +467,10 @@ $("hud").hidden=true;
 const lbKey=id=>"lt_lb_"+id;
 function lbGet(id){try{const a=JSON.parse(LS.get(lbKey(id))||"[]");return Array.isArray(a)?a.filter(e=>e&&typeof e.ms==="number"):[]}catch(e){return[]}}
 function lbTop(id,n){return lbGet(id).sort((a,b)=>a.ms-b.ms).slice(0,n||10)}
-function lbAdd(id,e){const a=lbGet(id);a.push(e);a.sort((x,y)=>x.ms-y.ms);LS.set(lbKey(id),JSON.stringify(a.slice(0,300)));return a}
+function lbAdd(id,e){const a=lbGet(id),nm=String(e.nm||"").toLowerCase();
+  const i=a.findIndex(x=>String(x.nm||"").toLowerCase()===nm);
+  if(i>=0){if(e.ms<a[i].ms)a[i]=e}else a.push(e);
+  a.sort((x,y)=>x.ms-y.ms);LS.set(lbKey(id),JSON.stringify(a.slice(0,300)));return a}
 
 // ---- menu / race flow ----
 let selTrack=LS.get("lt_track")||"ring",totalLaps=+(LS.get("lt_laps")||3),driftMode=LS.get("lt_drift")||"auto";
@@ -494,13 +497,23 @@ function drawMenu(){
   $("mhint").textContent=TRACKS.length+" tracks · "+totalLaps+" lap"+(totalLaps>1?"s":"")+" · record "+(rec?fmt(rec.ms):"–");
   $("snd").textContent=muted?"🔇 SOUND OFF":"🔊 SOUND ON";
 }
+function paintList(rows){const ol=$("list");ol.textContent="";
+  for(const r of rows){const li=document.createElement("li"),a=document.createElement("span"),b=document.createElement("span");
+    a.textContent=String(r.nm||"Anon");a.title=String(r.build||"");b.textContent=fmt(r.ms);li.append(a,b);ol.append(li)}}
 function drawSide(){
   if(!TRK)return;
-  $("lbh").textContent=TRK.name.toUpperCase();
-  const rows=lbTop(TRK.id,5),ol=$("list");ol.textContent="";
-  for(const r of rows){const li=document.createElement("li"),a=document.createElement("span"),b=document.createElement("span");
-    a.textContent=String(r.nm||"Anon");a.title=String(r.build||"");b.textContent=fmt(r.ms);li.append(a,b);ol.append(li)}
-  $("lbs").textContent=rows.length?"Best lap on this track":"No times on this track yet.";
+  const g=fbReady(),rows=lbTop(TRK.id,5);
+  $("lbh").textContent=TRK.name.toUpperCase()+(g?" · GLOBAL":" · LOCAL");
+  paintList(rows);
+  $("lbs").textContent=g?"Loading the global top 5…":(rows.length?"Best lap on this track":"No times on this track yet.");
+  if(!g)return;
+  const id=TRK.id;
+  fbBoard(id).then(r=>{
+    if(!TRK||TRK.id!==id)return;
+    if(r&&r.length){paintList(r.slice(0,5));$("lbs").textContent="Global top "+Math.min(5,r.length)+" of "+r.length+" racer"+(r.length===1?"":"s")}
+    else if(r)$("lbs").textContent="Global board is empty — set the first time.";
+    else $("lbs").textContent="⚠ Global board unreachable — check FB.projectId / FB.apiKey.";
+  });
 }
 function startRace(){
   const tr=TRACKS.find(t=>t.id===selTrack)||TRACKS[0];
@@ -550,14 +563,22 @@ function paintRows(rows,me){
     n=document.createElement("span"),t=document.createElement("span");
     r.className="rk";r.textContent=i+1;n.className="nm";n.textContent=String(e.nm||"Anon");n.title=String(e.build||"");
     t.className="tm";t.textContent=fmt(e.ms);li.append(r,n,t);
-    if(me&&e.ts&&e.ts===me.ts)li.className="me";ol.append(li)});
+    if(me&&((e.id&&e.id===me.id)||(e.ts&&e.ts===me.ts)))li.className="me";ol.append(li)});
 }
 function renderBoard(me){
   const rows=lbGet(boardTrack).sort((a,b)=>a.ms-b.ms);
   paintRows(rows,me);
   const tn=(TRACKS.find(t=>t.id===boardTrack)||{name:""}).name;
-  $("bcount").textContent=rows.length?(rows.length+(rows.length===1?" time":" times")+" on "+tn):"No times on "+tn+" yet — yours will be the first.";
-  if(SB.url)sbTop(boardTrack).then(r=>{if(r&&r.length){paintRows(r);$("bcount").textContent=r.length+" global times on "+tn}});
+  $("bcount").textContent=rows.length?(rows.length+" local time"+(rows.length===1?"":"s")+" on "+tn):"No local times on "+tn+" yet — yours will be the first.";
+  if(!fbReady())return;
+  const id=boardTrack;
+  $("bcount").textContent+=" · loading global…";
+  fbBoard(id).then(r=>{
+    if(boardTrack!==id)return;
+    if(r&&r.length){paintRows(r,me);$("bcount").textContent=r.length+" racer"+(r.length===1?"":"s")+" worldwide on "+tn}
+    else if(r)$("bcount").textContent="No times worldwide on "+tn+" yet — yours will be the first.";
+    else $("bcount").textContent="⚠ Couldn't reach the global board — showing local times.";
+  });
 }
 function finishRace(now){
   mode="finish";
@@ -578,10 +599,11 @@ function submitTime(){
   if(!pending)return;
   const nm=($("bname").value||"").trim().slice(0,14)||"Anon";
   myName=nm;LS.set("lt_name",nm);
-  const e={nm,ms:Math.round(pending.best),tot:Math.round(pending.total),laps:pending.laps,build:buildName(),ts:Date.now()};
-  lbAdd(boardTrack,e);dsave(e);
+  const e={id:uid+"-"+boardTrack,track:boardTrack,nm,ms:Math.round(pending.best),tot:Math.round(pending.total),laps:pending.laps,build:buildName(),ts:Date.now()};
+  lbAdd(boardTrack,e);
   pending=null;$("bsub").disabled=true;$("bsub").textContent="Saved ✓";
-  renderBoard(e);drawSide();
+  drawSide();
+  dsave(e).then(ok=>{renderBoard(e);if(!ok&&fbReady())$("bcount").textContent="⚠ Saved on this device — the global board couldn't be reached."});
 }
 $("play").onclick=startRace;
 $("bagain").onclick=startRace;
@@ -592,20 +614,55 @@ $("snd").onclick=toggleMute;
 $("bsub").onclick=submitTime;
 $("bname").addEventListener("keydown",e=>{if(e.key==="Enter")submitTime()});
 
-// ---- optional global backend (Supabase). Leave blank to keep a local board. ----
-const SB={url:"",key:""};
-SB.url=SB.url.replace(/\/rest\/v1\/?$/,"").replace(/\/+$/,"");
-const sbh={apikey:SB.key,"Content-Type":"application/json"};if(SB.key&&!SB.key.startsWith("sb_"))sbh.Authorization="Bearer "+SB.key;
+// ---- worldwide backend (Firebase / Cloud Firestore, plain REST, no SDK) ----
+// Paste the two values from Firebase Console → Project settings → Your apps → Web app.
+// Empty = the board stays local (per browser).
+const FB={projectId:"shardline-a18a3",apiKey:"AIzaSyB3lVx_GZc9uBP6OuPKbp7Bdnaug9MFA04"};
+const fbClean=v=>String(v==null?"":v).trim();
+const fbReady=()=>!!(fbClean(FB.projectId)&&fbClean(FB.apiKey));
+const fbDoc=t=>"https://firestore.googleapis.com/v1/projects/"+encodeURIComponent(fbClean(FB.projectId))+
+  "/databases/(default)/documents/boards/"+encodeURIComponent(t)+"?key="+encodeURIComponent(fbClean(FB.apiKey));
+const fbStr=s=>({stringValue:String(s==null?"":s)});
+const fbInt=n=>({integerValue:String(Math.round(+n||0))});
 let uid=LS.get("lt_uid");if(!uid){uid="p"+Math.random().toString(36).slice(2,12);LS.set("lt_uid",uid)}
-function dsave(e){
-  if(!SB.url)return;
-  fetch(SB.url+"/rest/v1/times?on_conflict=id",{method:"POST",headers:{...sbh,Prefer:"resolution=merge-duplicates"},
-    body:JSON.stringify([{id:uid+"-"+boardTrack+"-"+e.ts,name:e.nm,ms:e.ms,build:e.build,track:boardTrack}])}).catch(()=>{});
+// Board docs are one per track: boards/{track} = { rows: [{id,name,ms,build,ts}] }
+function fbRows(doc){
+  const v=doc&&doc.fields&&doc.fields.rows&&doc.fields.rows.arrayValue&&doc.fields.rows.arrayValue.values;
+  if(!Array.isArray(v))return [];
+  const out=[];
+  for(const item of v){const f=(item&&item.mapValue&&item.mapValue.fields)||{};
+    const s=k=>f[k]&&f[k].stringValue!=null?f[k].stringValue:"";
+    const i=k=>f[k]&&f[k].integerValue!=null?+f[k].integerValue:NaN;
+    const e={id:s("id"),nm:s("name"),build:s("build"),ms:i("ms"),ts:i("ts")};
+    if(e.id&&isFinite(e.ms)&&e.ms>0)out.push(e)}
+  return out;
 }
-async function sbTop(tid){
-  try{const r=await fetch(SB.url+"/rest/v1/times?select=name,ms,build&track=eq."+encodeURIComponent(tid)+"&order=ms.asc&limit=60",{headers:sbh});
-    if(!r.ok)return null;const rows=await r.json();if(!Array.isArray(rows)||!rows.length)return null;
-    return rows.map(x=>({nm:x.name,ms:+x.ms,build:x.build}))}catch(e){return null}
+async function fbBoard(tid){
+  if(!fbReady())return null;
+  try{
+    const r=await fetch(fbDoc(tid));
+    if(r.status===404)return [];
+    if(!r.ok)return null;
+    return fbRows(await r.json());
+  }catch(e){return null}
+}
+// One row per player per track: a slower lap never replaces a faster one.
+async function dsave(e){
+  if(!fbReady()||!e.id||!e.track)return false;
+  try{
+    const cur=await fbBoard(e.track);
+    if(cur===null)return false;
+    const mine=cur.find(x=>x.id===e.id);
+    if(mine&&mine.ms<=e.ms)return true;
+    const rows=cur.filter(x=>x.id!==e.id);
+    rows.push({id:e.id,nm:e.nm,build:e.build||"",ms:e.ms,ts:e.ts||Date.now()});
+    rows.sort((a,b)=>a.ms-b.ms);
+    const values=rows.slice(0,200).map(x=>({mapValue:{fields:{id:fbStr(x.id),name:fbStr(x.nm),build:fbStr(x.build),ms:fbInt(x.ms),ts:fbInt(x.ts)}}}));
+    const body={fields:{rows:{arrayValue:{values}}}};
+    const put=await fetch(fbDoc(e.track)+"&updateMask.fieldPaths=rows",{method:"PATCH",
+      headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
+    return put.ok;
+  }catch(err){return false}
 }
 
 // ---- garage UI ----
